@@ -4,13 +4,7 @@
 
 OPCA serves inline code completion and chat from models that run on the team's own machine, sized for a laptop GPU, with no source code, prompt, completion or telemetry leaving the network. Following the revised requirements, its completion model is Qwen2.5-Coder-3B fine-tuned with QLoRA on open-source C++, STM32, ESP-IDF and Arduino code. Secure code review, built earlier, is kept as additional work (report Appendix F).
 
-## Read this first (5 minutes)
 
-If you want to redo the project rather than just read about it, start with `TUTORIAL.pdf`. It's also the first chapter of the report, and it walks you through every step in order.
-
-1. `01_Report/OPCA-report.pdf`: the abstract, Section 4 (dataset, method, per-language results, laptop) and Section 7.1 (acceptance).
-2. `02_Presentation/OPCA-presentation-5min.pdf`: the ten-slide, five-minute talk, with what each of us says in `OPCA-5min-script.pdf`. The full deck, `OPCA-presentation.pdf` (18 main slides and 11 backup slides, speaker notes in `OPCA-speaker-notes.pdf`), goes into more detail.
-3. `04_Evidence/INDEX.md`: where every number comes from; `04_Evidence/DISCREPANCIES.md`: where documents and the measured files disagree.
 
 ## What is in this package
 
@@ -30,13 +24,7 @@ If you want to redo the project rather than just read about it, start with `TUTO
 
 **Model download (Google Drive):** https://drive.google.com/drive/folders/1o_el_leCnoy62hTa3g42kyv2c3AD2eBA?usp=sharing (the base model, the fine-tuned adapter and the merged model in GGUF format; the adapter alone is also in `09_Model/`).
 
-## What changed in this version (2 December, evening)
 
-- **A step-by-step tutorial** now opens the report and is also in `TUTORIAL.pdf`. Dr. Mohanna asked for the report to work as a guide for whoever redoes the project next year.
-- **Section 4.6** now also covers the run on a laptop with no GPU (Ollama, about 8–9 tokens per second), with its evidence in `04_Evidence/P3_laptop_cpu/` and the demo files in `08_Tools/laptop/ollama_demo/`. The acceptance table and Appendix D mention it too.
-- **Section 10** adds Mohamad Al Zein's contribution. Mohammad Hajj Shehadeh and Mahdi Al Zein can add theirs in the same way.
-- **The five-minute talk** uses the leak-free run 2 numbers.
-- **The report PDF** was regenerated from the Word file, so its fonts differ slightly from the earlier PDF. The content is the same apart from the changes above.
 
 ## Results at a glance
 
@@ -69,7 +57,4 @@ The tests need no model download: they generate a tiny random-weight model at te
 
 Open `07_Notebooks/P3_QLoRA_3B_train_eval.ipynb` in Google Colab with a GPU runtime and Run all; it asks for `opca-final.zip` (the source tree of `05_Source/opca/`), rebuilds the dataset from the pinned sources and checks it against `06_Dataset/manifest.json`, trains, evaluates and writes the results to Google Drive. On an L4 the run took about 6.4 hours, including about 40 minutes lost to the first training attempt, which crashed (setup 20 min, training 2.7 h, evaluation 2.4 h). Set `P3_BUILD_FLAGS='--train-context train'` when generating the notebook with `08_Tools/make_nb3.py` to train without the context leak. The laptop steps are in `08_Tools/laptop/README.md`.
 
-## Known gaps at submission
 
-- Presenter names appear as `[Presenter 1]` to `[Presenter 4]` in the full deck's speaker notes, and as SPEAKER 1 to 4 in the five-minute script.
-- The leak-free re-run (run 2) finished on the morning of 2 December; its results table (`04_Evidence/P3_run2_clean/results.md`) is in report Section 4.5, but its raw per-sample files were not retrieved, so they are not independently recomputed as run 1's are.
