@@ -1,0 +1,17 @@
+# Re-applies the OPCA egress rules after Docker has started (and recreated its chains) at boot.
+#   sudo cp deploy/systemd/opca-egress-firewall.service /etc/systemd/system/
+#   sudo sed -i "s#/opt/opca#$(pwd)#" /etc/systemd/system/opca-egress-firewall.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now opca-egress-firewall
+[Unit]
+Description=OPCA: deny egress from the OPCA container networks
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/opca/deploy/egress-firewall.sh
+ExecStop=/opt/opca/deploy/egress-firewall.sh --remove
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,20 @@
+# Prometheus on the internal network. Targets are fixed IPs (deploy/compose.yaml); /metrics carries
+# counters and latencies only: no code, prompts or completions, by construction (docs/m3-gateway.md).
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: gateway
+    static_configs: [{targets: ["172.30.0.2:9464"], labels: {service: gateway}}]
+  - job_name: inferd
+    static_configs: [{targets: ["172.30.0.10:8081"], labels: {service: inferd}}]
+  - job_name: context
+    static_configs: [{targets: ["172.30.0.13:8085"], labels: {service: context}}]
+  - job_name: review
+    static_configs: [{targets: ["172.30.0.12:8090"], labels: {service: review}}]
+  - job_name: prometheus
+    static_configs: [{targets: ["127.0.0.1:9090"], labels: {service: prometheus}}]

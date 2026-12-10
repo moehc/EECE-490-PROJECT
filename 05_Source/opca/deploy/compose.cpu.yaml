@@ -1,0 +1,12 @@
+# No GPU: opca-inferd built for the CPU and run with the CPU configuration (deploy/config/inferd.cpu.toml,
+# copied to state/config/inferd.toml by `deploy/setup.sh --cpu`). Slow, but complete; see docs/m2.
+#   docker compose -f deploy/compose.yaml -f deploy/compose.cpu.yaml up -d --build
+services:
+  inferd:
+    image: opca/inferd:cpu
+    build:
+      args:
+        PRESET: cpu
+        BUILD_BASE: ubuntu:24.04
+        RUNTIME_BASE: ubuntu:24.04
+    deploy: !reset {}

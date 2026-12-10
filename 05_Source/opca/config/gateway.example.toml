@@ -1,0 +1,101 @@
+# opca-gatewayd — the only endpoint IDEs talk to.
+# Check a file with: opca-gatewayd --check-config gateway.toml
+# Relative paths are resolved against this file's directory.
+
+[server]
+host = "0.0.0.0"
+port = 8443
+threads = 64                 # each open stream holds one worker thread
+max_body_bytes = 2097152     # 413 above this (IDE context + prompt fits easily in 2 MiB)
+request_timeout_s = 300
+# allow_plaintext = true     # only with [server.tls] enabled = false, and only on 127.0.0.1 / ::1
+
+[server.tls]
+enabled = true
+cert_file = "/etc/opca/tls/gateway.pem"       # opca-ca server --name gateway --san DNS:opca.internal
+key_file = "/etc/opca/tls/gateway-key.pem"
+client_ca_file = "/etc/opca/tls/ca.pem"       # needed for auth modes with certificates
+
+[auth]
+# key           Authorization: Bearer <key>                       (simplest; IDE extensions support it)
+# cert          client certificate; user = certificate CN
+# key_or_cert   either
+# key_and_cert  both, and the certificate CN must equal the key's name (a leaked key alone is useless)
+# Continue supports every mode; llama.vscode sends a key but no certificate (key or key_or_cert).
+mode = "key_and_cert"
+key_file = "/etc/opca/keys/users.keys"        # opca-keys new <user> --file ...; SIGHUP reloads it
+
+[limits]                      # per user
+requests_per_minute = 600     # inline completion fires on typing pauses: ~1-3 requests/s while typing
+completion_tokens_per_minute = 40000
+prompt_tokens_per_minute = 0  # 0 = unlimited (FIM prompts are mostly KV-cache hits)
+max_concurrent = 8
+max_tokens_per_request = 2048 # larger max_tokens / n_predict values are clamped
+
+# [limits.users.ci-bot]       # overrides start from the defaults above
+# requests_per_minute = 60
+# max_concurrent = 2
+
+[audit]
+path = "/var/log/opca/audit.jsonl"  # hash-chained JSON lines; verify: opca-gatewayd --verify-audit <files>
+max_bytes = 104857600               # rotate to audit.jsonl.<last seq> beyond 100 MiB
+fsync = false                       # true: fsync every record (survives power loss, costs ~1 ms)
+
+[health]
+interval_ms = 2000
+timeout_ms = 1000
+failure_threshold = 3        # failed checks or read errors before a backend is marked down;
+                             # a refused connection marks it down at once
+
+[retry_after]                # Retry-After sent with 503 when no backend can serve a role
+completion_s = 1
+chat_s = 10
+
+[context]                    # opca-contextd (backends with role "context"); requests go on without it
+completion_timeout_ms = 50   # inline completion: the engine answers from its cache in well under 1 ms
+chat_timeout_ms = 5000       # chat: retrieval runs synchronously
+
+[metrics]                    # plain-HTTP listener for Prometheus: /metrics and a detailed /health.
+host = "0.0.0.0"             # bind to the internal network only; never publish this port
+port = 9464                  # 0 disables it
+
+[security]
+sandbox = "required"         # off | best_effort | required | strict (violations kill the process)
+
+[log]
+level = "info"
+json = true
+
+# Backends, tried in tier order (0 first); within a tier the least busy healthy one wins.
+# Use IP addresses or names that resolve at start-up: names are resolved once and pinned,
+# because the sandbox allows no DNS (UDP) afterwards.
+
+[[backends]]
+name = "gpu0"
+url = "http://172.30.0.10:8081"          # opca-inferd on the internal network
+roles = ["completion", "chat", "embed"]
+tier = 0
+api_key_file = "/run/secrets/inferd-gateway.key"  # raw key; its digest is in inferd's key file with forward-scope
+connect_timeout_ms = 500
+
+# [[backends]]                            # graceful degradation: a CPU instance with a small model
+# name = "cpu-fallback"
+# url = "http://172.30.0.11:8082"
+# roles = ["completion"]
+# tier = 1
+# api_key_file = "/run/secrets/inferd-gateway.key"
+
+[[backends]]                              # repository context (M4)
+name = "context"
+url = "http://172.30.0.13:8085"
+roles = ["context"]
+api_key_file = "/run/secrets/context-gateway.key"  # forward-scope key in opca-contextd's key file
+
+[[backends]]                              # code review (M5)
+name = "review"
+url = "http://172.30.0.12:8090"
+roles = ["review"]
+api_key_file = "/run/secrets/review-gateway.key"  # forward-scope key in opca-reviewd's key file
+
+# HTTPS to a backend: url = "https://inferd.internal:8081", ca_file = "...", and for mTLS
+# client_cert_file / client_key_file (opca-ca client --name gateway).

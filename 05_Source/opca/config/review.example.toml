@@ -1,0 +1,46 @@
+# opca-reviewd — secure code review. Check with: opca-reviewd --check-config review.toml
+
+[server]
+host = "0.0.0.0"              # internal network only; the gateway is the client (role "review")
+port = 8090
+threads = 16
+max_body_bytes = 8388608      # also raise the gateway's server.max_body_bytes to submit large reviews
+api_key_file = "/etc/opca/keys/review.keys"   # the gateway's forward-scope key
+
+[review]
+work_dir = "/tmp/opca-review" # tmpfs in the container: one private directory per review, deleted afterwards
+sync_max_bytes = 262144       # bigger requests (or "async": true) become jobs: 202 + GET /v1/review/jobs/<id>
+max_files = 500
+max_file_bytes = 1048576
+max_jobs = 4                  # reviews running at once
+job_ttl_s = 3600
+max_findings = 200
+
+[analyzers]
+builtin = true                # tree-sitter rules: SQL injection, buffer overflows, path traversal, command injection, ...
+secrets = true                # hardcoded credentials
+clang_tidy = "/usr/bin/clang-tidy"   # "" disables; Ubuntu 24.04: apt install clang-tidy
+cppcheck = "/usr/bin/cppcheck"       # "" disables; apt install cppcheck
+semgrep = ""                  # off by default (Python): set to the semgrep binary and point semgrep_rules at a
+semgrep_rules = ""            # local rules directory; the registry is never used (--metrics=off, no network)
+git = "/usr/bin/git"          # checks model patches with git apply --check
+timeout_s = 120               # per analyzer run
+cpu_s = 300
+memory_mb = 4096
+cxx_std = "c++17"
+
+[llm]                         # model triage through opca-inferd (the review/chat model); url = "" turns it off
+url = "http://172.30.0.10:8081"
+api_key_file = "/run/secrets/review-inferd.key"
+max_findings = 20             # most severe first
+context_lines = 12
+max_tokens = 600
+timeout_s = 180
+parallel = 2
+
+[security]
+sandbox = "required"          # the service: TCP only to the model service; every analyzer: no sockets at all
+
+[log]
+level = "info"
+json = true

@@ -1,0 +1,12 @@
+# Build context = the repository root. Only sources and the vendored dependencies go in.
+build/
+build-*/
+models/
+data/
+runs/
+results/
+deploy/state/
+**/__pycache__
+*.gguf
+*.part
+.git

@@ -1,0 +1,50 @@
+# CPU-only fallback (no GPU). Everything works; it is slower. Expect inline completions around a
+# second on an 8-core desktop and chat at a few tokens per second; measure with opca-bench.
+
+log_level = "info"
+
+[server]
+host = "127.0.0.1"
+port = 8081
+threads = 32
+
+[security]
+seccomp = "required"
+
+[fim]
+cold_prefill_budget_ms = 300
+max_extra_tokens = 1024
+
+[[models]]
+id = "qwen2.5-coder-1.5b"
+roles = ["fim", "completion"]
+path = "../models/qwen2.5-coder-1.5b-q4_k_m.gguf"
+n_gpu_layers = 0
+slots = 2
+ctx_per_slot = 4096
+kv_type = "q8_0"
+threads = 0
+
+[[models]]
+id = "qwen2.5-coder-7b-instruct"
+roles = ["chat", "review"]
+path = "../models/qwen2.5-coder-7b-instruct-q4_k_m.gguf"
+n_gpu_layers = 0
+slots = 2
+ctx_per_slot = 8192
+kv_type = "q8_0"
+threads = 0
+
+[[models]]
+id = "qwen3-embedding-0.6b"
+roles = ["embed"]
+embedding = true
+path = "../models/qwen3-embedding-0.6b-q8_0.gguf"
+n_gpu_layers = 0
+slots = 4
+ctx_per_slot = 512
+n_batch = 1024
+n_ubatch = 1024
+max_input_tokens = 512
+kv_type = "q8_0"
+threads = 0

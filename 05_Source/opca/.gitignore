@@ -1,0 +1,11 @@
+/build/
+/third_party/
+/models/
+/results/
+/config/inferd.toml
+/config/colab-*.toml
+*.part
+/data/
+/runs/
+/deploy/state/
+/deploy/.env

@@ -1,0 +1,50 @@
+# Alert rules (shown in Grafana and Prometheus; no Alertmanager is deployed: nothing may leave the
+# network, so notification goes through whatever on-prem channel you add).
+groups:
+  - name: opca
+    rules:
+      - alert: OpcaServiceDown
+        expr: up == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "{{ $labels.service }} is not answering /metrics"}
+
+      - alert: OpcaBackendUnhealthy
+        expr: opca_gateway_backend_up == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "gateway sees backend {{ $labels.backend }} as down"}
+
+      - alert: OpcaAuditLogFailing
+        expr: increase(opca_gateway_audit_failures_total[5m]) > 0
+        labels: {severity: critical}
+        annotations: {summary: "the gateway could not write audit records (requests are refused: fail-closed)"}
+
+      - alert: OpcaCompletionTtftSlow
+        expr: histogram_quantile(0.95, sum by (le) (rate(opca_gateway_ttft_seconds_bucket{endpoint=~"infill|completion|completions"}[10m]))) > 0.15
+        for: 15m
+        labels: {severity: warning}
+        annotations: {summary: "inline completion p95 time to first token above the 150 ms target"}
+
+      - alert: OpcaCompletionLatencySlow
+        expr: histogram_quantile(0.95, sum by (le) (rate(opca_gateway_request_seconds_bucket{endpoint=~"infill|completion|completions"}[10m]))) > 0.5
+        for: 15m
+        labels: {severity: warning}
+        annotations: {summary: "inline completion p95 latency above the 500 ms target"}
+
+      - alert: OpcaErrorRate
+        expr: sum(rate(opca_gateway_requests_total{status=~"5.."}[5m])) / clamp_min(sum(rate(opca_gateway_requests_total[5m])), 1e-9) > 0.05
+        for: 10m
+        labels: {severity: warning}
+        annotations: {summary: "more than 5% of gateway requests fail with 5xx"}
+
+      - alert: OpcaAuthFailures
+        expr: sum(increase(opca_gateway_rejections_total{reason=~"auth:.*"}[10m])) > 50
+        labels: {severity: warning}
+        annotations: {summary: "many rejected credentials in 10 minutes (misconfigured client or guessing)"}
+
+      - alert: OpcaInferenceQueue
+        expr: max(opca_inferd_queue_depth) > 8
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "requests are queueing in opca-inferd"}

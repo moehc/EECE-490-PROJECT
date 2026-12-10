@@ -1,0 +1,103 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "OPCA_BUILD_TESTS": "ON",
+        "GGML_NATIVE": "ON"
+      }
+    },
+    {
+      "name": "cpu",
+      "inherits": "base",
+      "displayName": "CPU only (fallback; also what CI and the tests use)",
+      "cacheVariables": { "GGML_CUDA": "OFF", "GGML_VULKAN": "OFF" }
+    },
+    {
+      "name": "cuda",
+      "inherits": "base",
+      "displayName": "NVIDIA CUDA, for the GPU in this machine",
+      "cacheVariables": {
+        "GGML_CUDA": "ON",
+        "GGML_VULKAN": "OFF",
+        "CMAKE_CUDA_ARCHITECTURES": "native"
+      }
+    },
+    {
+      "name": "cuda-portable",
+      "inherits": "base",
+      "displayName": "NVIDIA CUDA for Turing to Blackwell (container images; slow to build)",
+      "cacheVariables": {
+        "GGML_CUDA": "ON",
+        "GGML_VULKAN": "OFF",
+        "GGML_NATIVE": "OFF",
+        "CMAKE_CUDA_ARCHITECTURES": "75-real;80-real;86-real;89-real;120-real"
+      }
+    },
+    {
+      "name": "vulkan",
+      "inherits": "base",
+      "displayName": "Vulkan (AMD, Intel or NVIDIA without the CUDA toolkit)",
+      "cacheVariables": { "GGML_CUDA": "OFF", "GGML_VULKAN": "ON" }
+    },
+    {
+      "name": "asan",
+      "inherits": "cpu",
+      "displayName": "CPU, Debug, address and undefined-behaviour sanitizers",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "OPCA_SANITIZE": "ON" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "cpu", "configurePreset": "cpu" },
+    { "name": "cuda", "configurePreset": "cuda" },
+    { "name": "cuda-portable", "configurePreset": "cuda-portable" },
+    { "name": "vulkan", "configurePreset": "vulkan" },
+    { "name": "asan", "configurePreset": "asan" }
+  ],
+  "testPresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error", "stopOnFailure": false }
+    },
+    { "name": "cpu", "inherits": "base", "configurePreset": "cpu" },
+    { "name": "cuda", "inherits": "base", "configurePreset": "cuda" },
+    { "name": "cuda-portable", "inherits": "base", "configurePreset": "cuda-portable" },
+    { "name": "vulkan", "inherits": "base", "configurePreset": "vulkan" },
+    { "name": "asan", "inherits": "base", "configurePreset": "asan" },
+    { "name": "cpu-unit", "inherits": "base", "configurePreset": "cpu", "filter": { "include": { "label": "unit" } } }
+  ],
+  "workflowPresets": [
+    {
+      "name": "cpu",
+      "steps": [
+        { "type": "configure", "name": "cpu" },
+        { "type": "build", "name": "cpu" },
+        { "type": "test", "name": "cpu" }
+      ]
+    },
+    {
+      "name": "cuda",
+      "steps": [
+        { "type": "configure", "name": "cuda" },
+        { "type": "build", "name": "cuda" },
+        { "type": "test", "name": "cuda" }
+      ]
+    },
+    {
+      "name": "vulkan",
+      "steps": [
+        { "type": "configure", "name": "vulkan" },
+        { "type": "build", "name": "vulkan" },
+        { "type": "test", "name": "vulkan" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,520 @@
+#include "opca/context/chunker.hpp"
+
+#include "opca/common/log.hpp"
+
+#include <llama.h>
+#include <tree_sitter/api.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+#include <mutex>
+#include <stdexcept>
+
+extern "C" {
+const TSLanguage* tree_sitter_c(void);
+const TSLanguage* tree_sitter_cpp(void);
+const TSLanguage* tree_sitter_python(void);
+const TSLanguage* tree_sitter_javascript(void);
+const TSLanguage* tree_sitter_typescript(void);
+}
+
+namespace opca::context {
+
+// ---- tokenizers ----
+
+namespace {
+
+class EstimateTokenizer final : public Tokenizer {
+public:
+    int count(std::string_view text) const override { return static_cast<int>((text.size() + 2) / 3); }
+    bool exact() const override { return false; }
+};
+
+void quiet_llama_log(ggml_log_level level, const char* text, void*) {
+    if (level == GGML_LOG_LEVEL_ERROR) OPCA_LOG_ERROR("llama", "%s", text);
+}
+
+class LlamaTokenizer final : public Tokenizer {
+public:
+    explicit LlamaTokenizer(const std::string& path) {
+        static std::once_flag once;
+        std::call_once(once, [] {
+            llama_log_set(quiet_llama_log, nullptr);
+            llama_backend_init();
+        });
+        auto mp = llama_model_default_params();
+        mp.vocab_only = true;
+        mp.n_gpu_layers = 0;
+        model_ = llama_model_load_from_file(path.c_str(), mp);
+        if (!model_) throw std::runtime_error("cannot read the tokenizer from " + path);
+        vocab_ = llama_model_get_vocab(model_);
+    }
+    ~LlamaTokenizer() override { llama_model_free(model_); }
+    int count(std::string_view text) const override {
+        if (text.empty()) return 0;
+        const int32_t n = llama_tokenize(vocab_, text.data(), static_cast<int32_t>(text.size()), nullptr, 0, false, false);
+        if (n == INT32_MIN) return static_cast<int>(text.size());  // absurdly large input: one token per byte bound
+        return n < 0 ? -n : n;
+    }
+    bool exact() const override { return true; }
+
+private:
+    llama_model* model_ = nullptr;
+    const llama_vocab* vocab_ = nullptr;
+};
+
+std::string lower(std::string_view s) {
+    std::string out(s);
+    for (auto& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+bool ends_with(std::string_view s, std::string_view suffix) {
+    return s.size() >= suffix.size() && s.substr(s.size() - suffix.size()) == suffix;
+}
+
+}  // namespace
+
+std::unique_ptr<Tokenizer> make_tokenizer(const std::string& model_path) {
+    if (model_path.empty()) return std::make_unique<EstimateTokenizer>();
+    return std::make_unique<LlamaTokenizer>(model_path);
+}
+
+Lang language_for(std::string_view path) {
+    const auto dot = path.rfind('.');
+    if (dot == std::string_view::npos) return Lang::Other;
+    const std::string ext = lower(path.substr(dot));
+    if (ext == ".c") return Lang::C;
+    if (ext == ".h" || ext == ".cc" || ext == ".cpp" || ext == ".cxx" || ext == ".hh" || ext == ".hpp" || ext == ".hxx" ||
+        ext == ".ipp" || ext == ".inl") {
+        return Lang::Cpp;  // C headers parse fine as C++
+    }
+    if (ext == ".py") return Lang::Python;
+    if (ext == ".js" || ext == ".mjs" || ext == ".cjs" || ext == ".jsx") return Lang::JavaScript;
+    if (ext == ".ts" || ext == ".mts" || ext == ".cts") return Lang::TypeScript;
+    return Lang::Other;
+}
+
+const char* lang_name(Lang lang) {
+    switch (lang) {
+        case Lang::C: return "c";
+        case Lang::Cpp: return "cpp";
+        case Lang::Python: return "python";
+        case Lang::JavaScript: return "javascript";
+        case Lang::TypeScript: return "typescript";
+        case Lang::Other: return "text";
+    }
+    return "text";
+}
+
+// ---- filters ----
+
+bool wanted_path(std::string_view path, const Config::Index& cfg) {
+    const std::string p = lower(path);
+    for (const char* bad : {".min.js", ".pb.cc", ".pb.h", "_pb2.py", ".generated.", ".g.cs", "_generated."}) {
+        if (p.find(bad) != std::string::npos) return false;
+    }
+    bool ext_ok = false;
+    for (const auto& e : cfg.extensions) {
+        if (ends_with(p, lower(e))) {
+            ext_ok = true;
+            break;
+        }
+    }
+    if (!ext_ok) return false;
+    size_t start = 0;
+    while (true) {
+        const size_t slash = p.find('/', start);
+        if (slash == std::string::npos) break;
+        const std::string_view dir = std::string_view(p).substr(start, slash - start);
+        for (const auto& x : cfg.exclude_dirs) {
+            if (dir == lower(x)) return false;
+        }
+        start = slash + 1;
+    }
+    return true;
+}
+
+bool looks_binary(std::string_view content) {
+    return content.substr(0, 8192).find('\0') != std::string_view::npos;
+}
+
+bool looks_generated(std::string_view path, std::string_view content) {
+    (void)path;
+    const std::string head = lower(content.substr(0, 2048));
+    for (const char* m : {"@generated", "do not edit", "code generated by", "autogenerated", "auto-generated"}) {
+        if (head.find(m) != std::string::npos) return true;
+    }
+    // Minified or data-like files: very long lines.
+    size_t lines = 0, longest = 0, cur = 0;
+    for (char c : content) {
+        if (c == '\n') {
+            ++lines;
+            longest = std::max(longest, cur);
+            cur = 0;
+        } else {
+            ++cur;
+        }
+    }
+    longest = std::max(longest, cur);
+    ++lines;
+    return longest > 5000 || (content.size() > 4096 && content.size() / lines > 200);
+}
+
+// ---- chunker ----
+
+namespace {
+
+struct Lines {
+    std::vector<size_t> starts;  // byte offset of each line
+    std::string_view text;
+    explicit Lines(std::string_view t) : text(t) {
+        starts.push_back(0);
+        for (size_t i = 0; i < t.size(); ++i) {
+            if (t[i] == '\n' && i + 1 < t.size()) starts.push_back(i + 1);
+        }
+    }
+    int count() const { return text.empty() ? 0 : static_cast<int>(starts.size()); }
+    // Rows a..b inclusive, 0-based, without the final newline.
+    std::string_view span(int a, int b) const {
+        const size_t begin = starts[static_cast<size_t>(a)];
+        size_t end = static_cast<size_t>(b) + 1 < starts.size() ? starts[static_cast<size_t>(b) + 1] : text.size();
+        while (end > begin && (text[end - 1] == '\n' || text[end - 1] == '\r')) --end;
+        return text.substr(begin, end - begin);
+    }
+    bool blank(int a, int b) const {
+        for (char c : span(a, b)) {
+            if (!std::isspace(static_cast<unsigned char>(c))) return false;
+        }
+        return true;
+    }
+};
+
+struct Unit {
+    TSNode node{};
+    bool has_node = false;
+    int start = 0;  // 0-based rows, inclusive
+    int end = 0;
+    std::string symbol;
+    std::string kind;
+    bool window = false;  // a line window: never packed together with neighbours (windows overlap)
+};
+
+int start_row(TSNode n) { return static_cast<int>(ts_node_start_point(n).row); }
+
+int end_row(TSNode n) {
+    const TSPoint s = ts_node_start_point(n);
+    const TSPoint e = ts_node_end_point(n);
+    return (e.column == 0 && e.row > s.row) ? static_cast<int>(e.row) - 1 : static_cast<int>(e.row);
+}
+
+std::string_view type_of(TSNode n) { return ts_node_type(n); }
+
+bool is_comment(TSNode n) { return type_of(n) == "comment"; }
+
+TSNode field(TSNode n, const char* name) { return ts_node_child_by_field_name(n, name, static_cast<uint32_t>(std::strlen(name))); }
+
+bool is_wrapper(std::string_view t) {
+    return t == "template_declaration" || t == "export_statement" || t == "decorated_definition" || t == "ambient_declaration";
+}
+
+bool is_preproc_block(std::string_view t) {
+    return t == "preproc_ifdef" || t == "preproc_if" || t == "preproc_else" || t == "preproc_elif" || t == "preproc_elifdef";
+}
+
+// The definition a wrapper (template<...>, export, @decorator) wraps.
+TSNode unwrap(TSNode n) {
+    for (int guard = 0; guard < 4 && is_wrapper(type_of(n)); ++guard) {
+        TSNode inner = field(n, "declaration");
+        if (ts_node_is_null(inner)) inner = field(n, "definition");
+        if (ts_node_is_null(inner)) {
+            const uint32_t k = ts_node_named_child_count(n);
+            if (k == 0) break;
+            inner = ts_node_named_child(n, k - 1);
+        }
+        n = inner;
+    }
+    return n;
+}
+
+bool is_definition(std::string_view t) {
+    static const char* const defs[] = {"function_definition", "function_declaration", "generator_function_declaration",
+                                       "class_specifier", "struct_specifier", "union_specifier", "enum_specifier",
+                                       "class_definition", "class_declaration", "abstract_class_declaration",
+                                       "interface_declaration", "type_alias_declaration", "enum_declaration",
+                                       "namespace_definition", "method_definition", "lexical_declaration",
+                                       "module", "internal_module", "type_definition", "field_declaration",
+                                       "declaration"};
+    for (const char* d : defs) {
+        if (t == d) return true;
+    }
+    return false;
+}
+
+std::string node_text(TSNode n, std::string_view src) {
+    const uint32_t b = ts_node_start_byte(n);
+    const uint32_t e = ts_node_end_byte(n);
+    if (e <= b || e > src.size()) return {};
+    return std::string(src.substr(b, e - b));
+}
+
+std::string symbol_of(TSNode n, std::string_view src) {
+    n = unwrap(n);
+    TSNode name = field(n, "name");
+    if (ts_node_is_null(name)) {
+        // C/C++: declarator chain (function_declarator -> qualified_identifier / identifier ...).
+        TSNode d = field(n, "declarator");
+        for (int guard = 0; guard < 8 && !ts_node_is_null(d); ++guard) {
+            const auto t = type_of(d);
+            if (t == "identifier" || t == "field_identifier" || t == "qualified_identifier" || t == "destructor_name" ||
+                t == "operator_name" || t == "type_identifier") {
+                name = d;
+                break;
+            }
+            TSNode next = field(d, "declarator");
+            if (ts_node_is_null(next)) {
+                name = d;
+                break;
+            }
+            d = next;
+        }
+    }
+    if (ts_node_is_null(name) && type_of(n) == "lexical_declaration" && ts_node_named_child_count(n) > 0) {
+        name = field(ts_node_named_child(n, 0), "name");
+    }
+    if (ts_node_is_null(name)) return {};
+    std::string s = node_text(name, src);
+    const auto paren = s.find('(');
+    if (paren != std::string::npos) s.resize(paren);
+    s.erase(std::remove_if(s.begin(), s.end(), [](char c) { return c == '\n' || c == '\r' || c == '\t'; }), s.end());
+    const auto first = s.find_first_not_of("&* ");
+    s = first == std::string::npos ? std::string() : s.substr(first);
+    if (s.size() > 120) s.resize(120);
+    return s;
+}
+
+class Builder {
+public:
+    Builder(const Lines& lines, std::string_view src, const Tokenizer& tok, const Chunker& chunker, int max_tokens)
+        : lines_(lines), src_(src), tok_(tok), chunker_(chunker), max_(max_tokens) {}
+
+    // Units for the named children of `container`, comments attached to what follows them.
+    std::vector<Unit> collect(TSNode container) const {
+        std::vector<Unit> out;
+        const bool preproc = is_preproc_block(type_of(container));
+        const int header_row = start_row(container);
+        const uint32_t k = ts_node_named_child_count(container);
+        int pending_comment = -1;
+        for (uint32_t i = 0; i < k; ++i) {
+            TSNode c = ts_node_named_child(container, i);
+            if (preproc && start_row(c) == header_row) continue;  // the #ifdef NAME / #if condition itself
+            if (is_comment(c)) {
+                if (pending_comment < 0) pending_comment = start_row(c);
+                // A comment followed by a blank line belongs to nothing in particular.
+                const bool next_adjacent = i + 1 < k && start_row(ts_node_named_child(container, i + 1)) <= end_row(c) + 1;
+                if (!next_adjacent) {
+                    Unit u;
+                    u.start = pending_comment;
+                    u.end = end_row(c);
+                    out.push_back(u);
+                    pending_comment = -1;
+                }
+                continue;
+            }
+            Unit u;
+            u.node = c;
+            u.has_node = true;
+            u.start = pending_comment >= 0 ? pending_comment : start_row(c);
+            u.end = end_row(c);
+            const TSNode def = unwrap(c);
+            if (is_definition(type_of(def))) {
+                u.kind = std::string(type_of(def));
+                u.symbol = symbol_of(c, src_);
+            }
+            pending_comment = -1;
+            if (!out.empty() && u.start <= out.back().end) u.start = out.back().end + 1;  // same-line neighbours
+            if (u.start > u.end) {
+                out.back().end = std::max(out.back().end, u.end);
+                continue;
+            }
+            out.push_back(std::move(u));
+        }
+        return out;
+    }
+
+    int tokens(int a, int b) const { return tok_.count(lines_.span(a, b)); }
+
+    // Appends `u`, opened up or windowed if it exceeds the token limit.
+    void expand(const Unit& u, std::vector<Unit>& out, int depth, bool in_function = false) const {
+        if (tokens(u.start, u.end) <= max_ || u.start == u.end) {
+            out.push_back(u);
+            return;
+        }
+        if (u.has_node && depth < 8) {
+            const TSNode def = unwrap(u.node);
+            TSNode body = is_preproc_block(type_of(def)) ? def : field(def, "body");
+            if (ts_node_is_null(body) && type_of(def) == "linkage_specification") body = field(def, "value");
+            if (!ts_node_is_null(body)) {
+                auto kids = collect(body);
+                // Statements inside a function are pieces of that function, not definitions.
+                const auto dt = type_of(def);
+                const bool function_body = in_function || dt == "function_definition" || dt == "function_declaration" ||
+                                           dt == "method_definition" || dt == "generator_function_declaration" ||
+                                           dt == "lexical_declaration";
+                if (function_body) {
+                    for (auto& kid : kids) {
+                        kid.symbol = u.symbol;
+                        kid.kind = u.kind;
+                    }
+                }
+                // Keep only members that start after the header row.
+                kids.erase(std::remove_if(kids.begin(), kids.end(), [&](const Unit& k) { return k.start <= u.start; }),
+                           kids.end());
+                if (!kids.empty()) {
+                    if (kids.front().start > u.start && !lines_.blank(u.start, kids.front().start - 1)) {
+                        Unit header;
+                        header.start = u.start;
+                        header.end = kids.front().start - 1;
+                        while (header.end > header.start && lines_.blank(header.end, header.end)) --header.end;
+                        header.symbol = u.symbol;
+                        header.kind = u.kind;
+                        expand(header, out, depth + 1, function_body);
+                    }
+                    for (const auto& kid : kids) expand(kid, out, depth + 1, function_body);
+                    return;
+                }
+            }
+        }
+        for (const auto& w : chunker_.windows(src_, u.start + 1, u.end + 1)) {
+            Unit wu;
+            wu.start = w.start_line - 1;
+            wu.end = w.end_line - 1;
+            wu.symbol = u.symbol;
+            wu.kind = u.kind.empty() ? "window" : u.kind;
+            wu.window = true;
+            out.push_back(std::move(wu));
+        }
+    }
+
+private:
+    const Lines& lines_;
+    std::string_view src_;
+    const Tokenizer& tok_;
+    const Chunker& chunker_;
+    int max_;
+};
+
+const TSLanguage* grammar(Lang lang) {
+    switch (lang) {
+        case Lang::C: return tree_sitter_c();
+        case Lang::Cpp: return tree_sitter_cpp();
+        case Lang::Python: return tree_sitter_python();
+        case Lang::JavaScript: return tree_sitter_javascript();
+        case Lang::TypeScript: return tree_sitter_typescript();
+        case Lang::Other: return nullptr;
+    }
+    return nullptr;
+}
+
+struct ParserFree {
+    void operator()(TSParser* p) const { ts_parser_delete(p); }
+};
+struct TreeFree {
+    void operator()(TSTree* t) const { ts_tree_delete(t); }
+};
+
+}  // namespace
+
+std::vector<Chunk> Chunker::windows(std::string_view content, int first_line, int last_line) const {
+    const Lines lines(content);
+    std::vector<Chunk> out;
+    if (lines.count() == 0) return out;
+    const int a0 = std::max(0, first_line - 1);
+    const int b0 = std::min(lines.count() - 1, last_line - 1);
+    int a = a0;
+    while (a <= b0) {
+        int b = a;
+        int t = tok_.count(lines.span(a, a));
+        while (b + 1 <= b0 && b + 1 - a < cfg_.window_lines) {
+            const int next = t + tok_.count(lines.span(b + 1, b + 1)) + 1;
+            if (next > cfg_.max_chunk_tokens) break;
+            t = next;
+            ++b;
+        }
+        Chunk c;
+        c.start_line = a + 1;
+        c.end_line = b + 1;
+        c.kind = "window";
+        c.text = std::string(lines.span(a, b));
+        c.tokens = tok_.count(c.text);
+        out.push_back(std::move(c));
+        if (b >= b0) break;
+        const int overlap = std::min(cfg_.overlap_lines, (b - a) / 2);
+        a = std::max(a + 1, b + 1 - overlap);
+    }
+    return out;
+}
+
+std::vector<Chunk> Chunker::chunk(std::string_view path, std::string_view content) const {
+    const Lines lines(content);
+    if (lines.count() == 0 || lines.blank(0, lines.count() - 1)) return {};
+    const Lang lang = language_for(path);
+    const TSLanguage* g = grammar(lang);
+
+    std::vector<Unit> units;
+    std::unique_ptr<TSParser, ParserFree> parser;
+    std::unique_ptr<TSTree, TreeFree> tree;
+    if (g) {
+        parser.reset(ts_parser_new());
+        if (ts_parser_set_language(parser.get(), g)) {
+            tree.reset(ts_parser_parse_string(parser.get(), nullptr, content.data(), static_cast<uint32_t>(content.size())));
+        }
+    }
+    if (tree) {
+        const Builder b(lines, content, tok_, *this, cfg_.max_chunk_tokens);
+        const TSNode root = ts_tree_root_node(tree.get());
+        for (const auto& u : b.collect(root)) b.expand(u, units, 0);
+    } else {
+        auto w = windows(content, 1, lines.count());
+        w.erase(std::remove_if(w.begin(), w.end(), [&](const Chunk& c) { return c.tokens < cfg_.min_chunk_tokens; }), w.end());
+        return w;
+    }
+
+    // Pack consecutive units into chunks up to the limit.
+    std::vector<Chunk> out;
+    std::vector<const Unit*> group;
+    auto flush = [&] {
+        if (group.empty()) return;
+        int a = group.front()->start;
+        int b = group.back()->end;
+        while (a < b && lines.blank(a, a)) ++a;
+        while (b > a && lines.blank(b, b)) --b;
+        Chunk c;
+        c.start_line = a + 1;
+        c.end_line = b + 1;
+        c.text = std::string(lines.span(a, b));
+        c.tokens = tok_.count(c.text);
+        std::vector<std::string> names;
+        for (const Unit* u : group) {
+            if (c.kind.empty() && !u->kind.empty()) c.kind = u->kind;
+            if (!u->symbol.empty() && std::find(names.begin(), names.end(), u->symbol) == names.end()) names.push_back(u->symbol);
+        }
+        for (size_t i = 0; i < names.size() && i < 3; ++i) c.symbol += (i ? ", " : "") + names[i];
+        if (names.size() > 3) c.symbol += ", ...";
+        if (c.kind.empty()) c.kind = "code";
+        group.clear();
+        if (c.tokens >= cfg_.min_chunk_tokens) out.push_back(std::move(c));
+    };
+    for (const auto& u : units) {
+        if (!group.empty()) {
+            const bool window_edge = u.window || group.back()->window;
+            if (window_edge || tok_.count(lines.span(group.front()->start, u.end)) > cfg_.max_chunk_tokens) flush();
+        }
+        group.push_back(&u);
+    }
+    flush();
+    return out;
+}
+
+}  // namespace opca::context

@@ -1,0 +1,438 @@
+{
+ "special_names": {
+  "1000": "<PRE>",
+  "1001": "<SUF>",
+  "1002": "<MID>",
+  "1003": "<REP>",
+  "1004": "<SEP>",
+  "1005": "<BOS>"
+ },
+ "cases": [
+  {
+   "name": "plain",
+   "input": {
+    "prefix": "def f(x):\n    ",
+    "suffix": "\n",
+    "prompt": "",
+    "extra": [],
+    "filename": "a.py",
+    "repo": ""
+   },
+   "special": {
+    "rep_sep": true,
+    "bos": false
+   },
+   "budget": {
+    "max_prefix": 1024,
+    "max_suffix": 256,
+    "max_extra": 2048,
+    "max_total": 4096
+   },
+   "expected": "<SEP>a.py\n<PRE>def f(x):\n    <SUF>\n<MID>",
+   "token_count": 24,
+   "truncated": false,
+   "sections": {
+    "extra_len": 0,
+    "header_len": 6,
+    "prefix_begin": 7,
+    "prefix_len": 14,
+    "suffix_begin": 22,
+    "suffix_len": 1
+   }
+  },
+  {
+   "name": "extra_chunks",
+   "input": {
+    "prefix": "total = ",
+    "suffix": "\n",
+    "prompt": "",
+    "extra": [
+     {
+      "filename": "lib/money.py",
+      "text": "def cents(x):\n    return x\n"
+     },
+     {
+      "filename": "lib/tax.py",
+      "text": "RATE = 0.2\n"
+     }
+    ],
+    "filename": "cart.py",
+    "repo": "shop"
+   },
+   "special": {
+    "rep_sep": true,
+    "bos": false
+   },
+   "budget": {
+    "max_prefix": 1024,
+    "max_suffix": 256,
+    "max_extra": 2048,
+    "max_total": 4096
+   },
+   "expected": "<REP>shop\n<SEP>lib/money.py\ndef cents(x):\n    return x\n<SEP>lib/tax.py\nRATE = 0.2\n<SEP>cart.py\n<PRE>total = <SUF>\n<MID>",
+   "token_count": 91,
+   "truncated": false,
+   "sections": {
+    "extra_len": 70,
+    "header_len": 9,
+    "prefix_begin": 80,
+    "prefix_len": 8,
+    "suffix_begin": 89,
+    "suffix_len": 1
+   }
+  },
+  {
+   "name": "defaults_for_empty_names",
+   "input": {
+    "prefix": "x",
+    "suffix": "y",
+    "prompt": "",
+    "extra": [
+     {
+      "filename": "",
+      "text": "z\n"
+     }
+    ],
+    "filename": "",
+    "repo": ""
+   },
+   "special": {
+    "rep_sep": true,
+    "bos": false
+   },
+   "budget": {
+    "max_prefix": 1024,
+    "max_suffix": 256,
+    "max_extra": 2048,
+    "max_total": 4096
+   },
+   "expected": "<REP>repo\n<SEP>snippet\nz\n<SEP>file\n<PRE>x<SUF>y<MID>",
+   "token_count": 28,
+   "truncated": false,
+   "sections": {
+    "extra_len": 17,
+    "header_len": 6,
+    "prefix_begin": 24,
+    "prefix_len": 1,
+    "suffix_begin": 26,
+    "suffix_len": 1
+   }
+  },
+  {
+   "name": "prompt_appended",
+   "input": {
+    "prefix": "a = ",
+    "suffix": "",
+    "prompt": "b",
+    "extra": [],
+    "filename": "m.c",
+    "repo": ""
+   },
+   "special": {
+    "rep_sep": true,
+    "bos": false
+   },
+   "budget": {
+    "max_prefix": 1024,
+    "max_suffix": 256,
+    "max_extra": 2048,
+    "max_total": 4096
+   },
+   "expected": "<SEP>m.c\n<PRE>a = b<SUF><MID>",
+   "token_count": 13,
+   "truncated": false,
+   "sections": {
+    "extra_len": 0,
+    "header_len": 5,
+    "prefix_begin": 6,
+    "prefix_len": 5,
+    "suffix_begin": 12,
+    "suffix_len": 0
+   }
+  },
+  {
+   "name": "prefix_over_limit",
+   "input": {
+    "prefix": "012345678901234567890123456789",
+    "suffix": "S",
+    "prompt": "",
+    "extra": [],
+    "filename": "p.txt",
+    "repo": ""
+   },
+   "special": {
+    "rep_sep": true,
+    "bos": false
+   },
+   "budget": {
+    "max_prefix": 20,
+    "max_suffix": 256,
+    "max_extra": 2048,
+    "max_total": 4096
+   },
+   "expected": "<SEP>p.txt\n<PRE>01234567890123456789<SUF>S<MID>",
+   "token_count": 31,
+   "truncated": true,
+   "sections": {
+    "extra_len": 0,
+    "header_len": 7,
+    "prefix_begin": 8,
+    "prefix_len": 20,
+    "suffix_begin": 29,
+    "suffix_len": 1
+   }
+  },
+  {
+   "name": "suffix_over_limit",
+   "input": {
+    "prefix": "P",
+    "suffix": "abcdefghij",
+    "prompt": "",
+    "extra": [],
+    "filename": "s.txt",
+    "repo": ""
+   },
+   "special": {
+    "rep_sep": true,
+    "bos": false
+   },
+   "budget": {
+    "max_prefix": 1024,
+    "max_suffix": 4,
+    "max_extra": 2048,
+    "max_total": 4096
+   },
+   "expected": "<SEP>s.txt\n<PRE>P<SUF>abcd<MID>",
+   "token_count": 15,
+   "truncated": true,
+   "sections": {
+    "extra_len": 0,
+    "header_len": 7,
+    "prefix_begin": 8,
+    "prefix_len": 1,
+    "suffix_begin": 10,
+    "suffix_len": 4
+   }
+  },
+  {
+   "name": "total_cap_trims_core_and_drops_extra",
+   "input": {
+    "prefix": "pppppppppppppppppppppppppppppppppppppppp",
+    "suffix": "ssssssssssssssssssssssssssssss",
+    "prompt": "",
+    "extra": [
+     {
+      "filename": "e.txt",
+      "text": "EEEEEEEEEE"
+     }
+    ],
+    "filename": "t",
+    "repo": ""
+   },
+   "special": {
+    "rep_sep": true,
+    "bos": false
+   },
+   "budget": {
+    "max_prefix": 100,
+    "max_suffix": 100,
+    "max_extra": 100,
+    "max_total": 50
+   },
+   "expected": "<SEP>t\n<PRE>pppppppppp<SUF>ssssssssssssssssssssssssssssss<MID>",
+   "token_count": 46,
+   "truncated": true,
+   "sections": {
+    "extra_len": 0,
+    "header_len": 3,
+    "prefix_begin": 4,
+    "prefix_len": 10,
+    "suffix_begin": 15,
+    "suffix_len": 30
+   }
+  },
+  {
+   "name": "oversized_single_chunk_keeps_tail",
+   "input": {
+    "prefix": "pp",
+    "suffix": "ss",
+    "prompt": "",
+    "extra": [
+     {
+      "filename": "big.txt",
+      "text": "0123456789abcdefghij"
+     }
+    ],
+    "filename": "f",
+    "repo": "r"
+   },
+   "special": {
+    "rep_sep": true,
+    "bos": false
+   },
+   "budget": {
+    "max_prefix": 1024,
+    "max_suffix": 256,
+    "max_extra": 15,
+    "max_total": 4096
+   },
+   "expected": "<REP>r\n89abcdefghij<SEP>f\n<PRE>pp<SUF>ss<MID>",
+   "token_count": 25,
+   "truncated": true,
+   "sections": {
+    "extra_len": 15,
+    "header_len": 3,
+    "prefix_begin": 19,
+    "prefix_len": 2,
+    "suffix_begin": 22,
+    "suffix_len": 2
+   }
+  },
+  {
+   "name": "only_last_chunks_fit",
+   "input": {
+    "prefix": "pp",
+    "suffix": "ss",
+    "prompt": "",
+    "extra": [
+     {
+      "filename": "a",
+      "text": "AAAAAAAAAA"
+     },
+     {
+      "filename": "b",
+      "text": "BB"
+     },
+     {
+      "filename": "c",
+      "text": "CC"
+     }
+    ],
+    "filename": "f",
+    "repo": "r"
+   },
+   "special": {
+    "rep_sep": true,
+    "bos": false
+   },
+   "budget": {
+    "max_prefix": 1024,
+    "max_suffix": 256,
+    "max_extra": 17,
+    "max_total": 4096
+   },
+   "expected": "<REP>r\n<SEP>b\nBB<SEP>c\nCC<SEP>f\n<PRE>pp<SUF>ss<MID>",
+   "token_count": 23,
+   "truncated": true,
+   "sections": {
+    "extra_len": 13,
+    "header_len": 3,
+    "prefix_begin": 17,
+    "prefix_len": 2,
+    "suffix_begin": 20,
+    "suffix_len": 2
+   }
+  },
+  {
+   "name": "no_rep_sep_tokens",
+   "input": {
+    "prefix": "pre",
+    "suffix": "suf",
+    "prompt": "",
+    "extra": [
+     {
+      "filename": "x.py",
+      "text": "X"
+     }
+    ],
+    "filename": "ignored.py",
+    "repo": ""
+   },
+   "special": {
+    "rep_sep": false,
+    "bos": false
+   },
+   "budget": {
+    "max_prefix": 1024,
+    "max_suffix": 256,
+    "max_extra": 2048,
+    "max_total": 4096
+   },
+   "expected": "\n\n--- snippet ---\n\nX<PRE>pre<SUF>suf<MID>",
+   "token_count": 29,
+   "truncated": false,
+   "sections": {
+    "extra_len": 20,
+    "header_len": 0,
+    "prefix_begin": 21,
+    "prefix_len": 3,
+    "suffix_begin": 25,
+    "suffix_len": 3
+   }
+  },
+  {
+   "name": "bos",
+   "input": {
+    "prefix": "pre",
+    "suffix": "suf",
+    "prompt": "",
+    "extra": [],
+    "filename": "b.py",
+    "repo": ""
+   },
+   "special": {
+    "rep_sep": true,
+    "bos": true
+   },
+   "budget": {
+    "max_prefix": 1024,
+    "max_suffix": 256,
+    "max_extra": 2048,
+    "max_total": 4096
+   },
+   "expected": "<SEP>b.py\n<BOS><PRE>pre<SUF>suf<MID>",
+   "token_count": 16,
+   "truncated": false,
+   "sections": {
+    "extra_len": 0,
+    "header_len": 6,
+    "prefix_begin": 8,
+    "prefix_len": 3,
+    "suffix_begin": 12,
+    "suffix_len": 3
+   }
+  },
+  {
+   "name": "utf8",
+   "input": {
+    "prefix": "s = \"héllo ",
+    "suffix": "\"\n",
+    "prompt": "",
+    "extra": [],
+    "filename": "u.py",
+    "repo": ""
+   },
+   "special": {
+    "rep_sep": true,
+    "bos": false
+   },
+   "budget": {
+    "max_prefix": 1024,
+    "max_suffix": 256,
+    "max_extra": 2048,
+    "max_total": 4096
+   },
+   "expected": "<SEP>u.py\n<PRE>s = \"héllo <SUF>\"\n<MID>",
+   "token_count": 23,
+   "truncated": false,
+   "sections": {
+    "extra_len": 0,
+    "header_len": 6,
+    "prefix_begin": 7,
+    "prefix_len": 12,
+    "suffix_begin": 20,
+    "suffix_len": 2
+   }
+  }
+ ]
+}

@@ -1,0 +1,78 @@
+# opca-contextd — repository index and prompt assembly.
+# Check a file with: opca-contextd --check-config context.toml
+# Relative paths are resolved against this file's directory.
+
+[server]
+host = "0.0.0.0"              # internal network only; the gateway is the client
+port = 8085
+threads = 16
+max_body_bytes = 4194304
+api_key_file = "/etc/opca/keys/context.keys"   # the gateway's forward-scope key (opca-keys new gateway --forward-scope)
+# [server.tls]                # optional HTTPS between gateway and context engine
+# enabled = true
+# cert_file = "/etc/opca/tls/context.pem"
+# key_file = "/etc/opca/tls/context-key.pem"
+
+[index]
+dir = "/var/lib/opca/index"   # meta.sqlite + vectors.hnsw; size ~2-3x the indexed source
+refresh_interval_s = 30       # how often refs are checked (the host's git fetch timer updates the mirrors)
+max_file_bytes = 1048576
+# extensions = [".cpp", ".hpp", ".py"]          # default: C/C++, Python, JS/TS, Go, Java, Rust, C#, ...
+# exclude_dirs = ["third_party", "vendor"]      # default: vendored, build and dependency directories
+compact_deleted_ratio = 0.25
+
+[chunking]
+max_chunk_tokens = 384        # embedding inputs stay under the embedding model's 512-token window
+min_chunk_tokens = 12
+window_lines = 60             # files without a grammar: line windows
+overlap_lines = 8
+
+[embeddings]
+kind = "service"              # service: opca-inferd /v1/embeddings; lexical: no model needed (CPU fallback, weaker)
+url = "http://172.30.0.10:8081"
+api_key_file = "/run/secrets/context-inferd.key"  # raw key; inferd's key file has its digest
+batch = 16
+timeout_ms = 30000            # indexing (background priority)
+query_timeout_ms = 2000       # queries (interactive priority)
+# model = ""                  # the embedding model id when opca-inferd serves several
+
+[tokenizer]
+model_path = "/models/qwen2.5-coder-1.5b-q4_k_m.gguf"  # exact token counts (vocabulary only is loaded)
+
+[retrieval]
+top_k = 8
+candidates = 64
+min_score = 0.25
+query_prefix_lines = 40
+query_suffix_lines = 8
+workers = 2
+cache_users = 256
+
+[budgets]
+fim_tokens = 1024             # retrieved snippets per inline completion
+fim_total_extra_tokens = 2048 # must equal opca-inferd [fim] max_extra_tokens
+chat_tokens = 3072
+
+# One entry per mirrored repository (read-only mount of /srv/opca/mirrors on the host).
+[[repos]]
+name = "core"
+path = "/srv/opca/mirrors/core.git"
+ref = "refs/heads/main"
+
+# [[repos]]
+# name = "tools"
+# path = "/srv/opca/mirrors/tools.git"
+# ref = "refs/heads/main"
+
+# Per-user repository access (D7). Users not listed see every repository unless default = "none".
+[access]
+default = "all"
+# [access.users]
+# contractor-1 = ["tools"]
+
+[security]
+sandbox = "required"          # off | best_effort | required | strict
+
+[log]
+level = "info"
+json = true

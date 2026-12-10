@@ -1,0 +1,134 @@
+# Continue → OPCA gateway, for VS Code and JetBrains (the same file serves both).
+#
+# Install:
+#   1. Copy this file to ~/.continue/config.yaml   (Windows: %USERPROFILE%\.continue\config.yaml)
+#   2. Put your key in ~/.continue/.env:            OPCA_API_KEY=opca_...
+#      (opca-keys new <you> prints it once; the file stays on your machine, Continue reads it locally.)
+#   3. Replace every "opca.internal:8443" with the gateway's name and port. The name must be one of
+#      the gateway certificate's names (opca-ca server --san DNS:...).
+#   4. Replace the three certificate paths with absolute paths (no "~"):
+#        ca.pem          the OPCA CA (opca-ca init), so the gateway's certificate is trusted
+#        client.pem/-key your client certificate (opca-ca client --name <you>), needed when the
+#                        gateway's [auth] mode is cert or key_and_cert; delete clientCertificate
+#                        blocks when it is "key".
+#   5. Turn Continue's telemetry off (see ../vscode/settings.continue.jsonc; JetBrains: Settings →
+#      Tools → Continue → uncheck "Allow anonymous telemetry").
+#   6. Run ide/check/opca-check.sh (or .ps1) once with the same URL and files.
+#
+# What talks to what:
+#   autocomplete  provider llama.cpp → POST https://<gateway>/completion with the Qwen FIM prompt the
+#                 extension builds (Continue picks its Qwen template because the model name contains
+#                 "qwen" and "coder"); opca-inferd recognises the template and serves it as FIM, and
+#                 the gateway adds repository context when opca-contextd is running.
+#   chat          provider openai → POST https://<gateway>/v1/chat/completions. The "+ repo" entry sends
+#                 X-OPCA-Context: repo, so the gateway adds relevant repository code server-side.
+#   embeddings    provider openai → POST https://<gateway>/v1/embeddings (Continue's own @codebase index,
+#                 kept on this machine).
+# Agent mode needs tool calling, which opca-inferd refuses (400): use Chat and Edit modes.
+
+name: OPCA (on-prem)
+version: 1.0.0
+schema: v1
+
+models:
+  - name: OPCA autocomplete
+    provider: llama.cpp
+    model: qwen2.5-coder-1.5b
+    apiBase: https://opca.internal:8443/          # the trailing "/" matters: Continue appends "completion"
+    apiKey: ${{ secrets.OPCA_API_KEY }}
+    roles:
+      - autocomplete
+    defaultCompletionOptions:
+      maxTokens: 64                               # the latency target is set for completions of up to 64 tokens
+      temperature: 0.1
+    autocompleteOptions:
+      debounceDelay: 150                          # ms after the last keystroke
+      maxPromptTokens: 1536                       # the gateway's context engine adds repository snippets on top
+      modelTimeout: 1000
+      onlyMyCode: true
+      useCache: true
+    requestOptions:
+      timeout: 10
+      caBundlePath: /home/YOU/.opca/ca.pem
+      clientCertificate:
+        cert: /home/YOU/.opca/client.pem
+        key: /home/YOU/.opca/client-key.pem
+
+  - name: OPCA chat + repo
+    provider: openai
+    model: qwen2.5-coder-7b-instruct
+    apiBase: https://opca.internal:8443/v1
+    apiKey: ${{ secrets.OPCA_API_KEY }}
+    roles:
+      - chat
+    defaultCompletionOptions:
+      contextLength: 8192
+      maxTokens: 1024
+      temperature: 0.2
+    requestOptions:
+      timeout: 300
+      headers:
+        X-OPCA-Context: repo                      # the gateway asks opca-contextd for relevant code
+      caBundlePath: /home/YOU/.opca/ca.pem
+      clientCertificate:
+        cert: /home/YOU/.opca/client.pem
+        key: /home/YOU/.opca/client-key.pem
+
+  - name: OPCA chat
+    provider: openai
+    model: qwen2.5-coder-7b-instruct
+    apiBase: https://opca.internal:8443/v1
+    apiKey: ${{ secrets.OPCA_API_KEY }}
+    roles:
+      - chat
+      - edit
+      - apply
+    defaultCompletionOptions:
+      contextLength: 8192
+      maxTokens: 1024
+      temperature: 0.2
+    requestOptions:
+      timeout: 300
+      caBundlePath: /home/YOU/.opca/ca.pem
+      clientCertificate:
+        cert: /home/YOU/.opca/client.pem
+        key: /home/YOU/.opca/client-key.pem
+
+  - name: OPCA embeddings
+    provider: openai
+    model: qwen3-embedding-0.6b
+    apiBase: https://opca.internal:8443/v1
+    apiKey: ${{ secrets.OPCA_API_KEY }}
+    roles:
+      - embed
+    embedOptions:
+      maxChunkSize: 512
+      maxBatchSize: 16
+    requestOptions:
+      timeout: 60
+      caBundlePath: /home/YOU/.opca/ca.pem
+      clientCertificate:
+        cert: /home/YOU/.opca/client.pem
+        key: /home/YOU/.opca/client-key.pem
+
+# Context providers. Listing them replaces Continue's defaults; "docs" and "web" are left out on purpose
+# (they fetch pages from the internet).
+context:
+  - provider: code
+  - provider: currentFile
+  - provider: diff
+  - provider: terminal
+  - provider: problems
+  - provider: folder
+  - provider: codebase
+  # @opca: repository search on the server (all repositories you may read, not only the open one).
+  # Continue's http provider presents no client certificate, so this works with auth mode "key" or
+  # "key_or_cert" only; with key_and_cert, use the "OPCA chat + repo" model instead.
+  - provider: http
+    params:
+      url: https://opca.internal:8443/v1/context/continue
+      title: opca
+      displayTitle: OPCA repositories
+      description: Code from the team's repositories (on-prem index)
+      headers:
+        Authorization: Bearer ${{ secrets.OPCA_API_KEY }}

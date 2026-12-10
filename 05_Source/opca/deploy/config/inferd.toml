@@ -1,0 +1,106 @@
+# opca-inferd in the container (deploy/compose.yaml). deploy/setup.sh copies this file to
+# state/config/ with the model digests filled in (scripts/fill_checksums.sh); edit the template, not the copy.
+# opca-inferd reference configuration: one NVIDIA GPU with 8-12 GB, 1-5 developers.
+# Relative paths are resolved against this file's directory.
+# Check a configuration without loading models:  opca-inferd --check-config <file>
+
+log_level = "info"   # debug | info | warn | error. No level ever logs prompts or completions.
+log_json = false     # one JSON object per line (for log shippers)
+
+[server]
+host = "0.0.0.0"         # the internal Docker network (172.30.0.10); never published
+port = 8081
+api_key_file = "/etc/opca/keys/inferd.keys"  # digests: the gateway (forward-scope), context engine, review service
+threads = 64               # HTTP workers; each open connection (keep-alive) holds one
+max_body_bytes = 4194304   # larger request bodies get 413
+request_timeout_s = 300
+
+[server.tls]
+enabled = false
+# cert_file = "tls/inferd.pem"
+# key_file = "tls/inferd-key.pem"
+# client_ca_file = "tls/ca.pem"   # set to require client certificates (mTLS)
+
+[security]
+# off | best_effort | required | strict
+# The filter blocks creating any non-Unix socket after the listening socket is open, so the
+# process cannot open an outbound connection. strict: a violation kills the process.
+seccomp = "required"
+
+[engine]
+interactive_window_ms = 1500        # completions seen this recently keep chat prefill in small chunks
+prefill_chunk_ms_interactive = 15   # chat/review prompt chunk while completions are active
+max_prefill_chunk_ms = 100          # chat/review prompt chunk otherwise, so the first keystroke after a
+                                    # pause waits for one short step; 0 = whole batches
+chat_max_stall_ms = 100             # a chat stream waits at most this long behind completions
+cache_reuse_min_chunk = 64          # reuse moved KV-cache chunks of at least this many tokens; 0 = off
+max_queue = 256
+
+[fim]
+max_prefix_tokens = 1024
+max_suffix_tokens = 256
+max_extra_tokens = 2048             # repository context (other files) per request
+cold_prefill_budget_ms = 110        # a cold slot evaluates only what this much prefill time covers;
+                                    # the full prompt is then evaluated in the background. 0 = off
+cold_prompt_tokens_default = 1024   # budget until the prefill rate has been measured
+default_n_predict = 64
+max_n_predict = 256
+repo_name = "repo"
+
+[chat]
+default_n_predict = 1024
+max_n_predict = 4096
+
+# Inline completion (FIM): Qwen2.5-Coder-1.5B base, Apache-2.0.
+[[models]]
+id = "qwen2.5-coder-1.5b"
+roles = ["fim", "completion"]
+path = "/models/qwen2.5-coder-1.5b-q4_k_m.gguf"
+sha256 = ""                # scripts/prepare_models.sh writes the digests to models/models.lock
+n_gpu_layers = -1          # all layers on the GPU; 0 = CPU only
+slots = 8                  # one per developer plus headroom; ~60 MB of KV cache each
+ctx_per_slot = 4096
+n_batch = 2048
+n_ubatch = 512
+kv_type = "q8_0"
+flash_attn = "auto"
+threads = 0                # CPU threads for CPU-only layers; 0 = all
+
+# Optional LoRA adapter from the fine-tuning milestone (M7; finetune/export_gguf.py prints this block):
+# [[models.lora]]
+# path = "/models/lora/opca-fim-lora.gguf"
+# scale = 1.0
+# sha256 = ""
+
+# Chat and code review: Qwen2.5-Coder-7B-Instruct, Apache-2.0.
+[[models]]
+id = "qwen2.5-coder-7b-instruct"
+roles = ["chat", "review"]
+path = "/models/qwen2.5-coder-7b-instruct-q4_k_m.gguf"
+sha256 = ""
+n_gpu_layers = -1
+slots = 4
+ctx_per_slot = 8192
+n_batch = 2048
+n_ubatch = 512
+kv_type = "q8_0"
+flash_attn = "auto"
+
+# Embeddings for repository retrieval (M4): Qwen3-Embedding-0.6B, Apache-2.0.
+# Expected VRAM for these three models at Q4_K_M: about 8.3 GB (measured 8.0 GB on a T4 with 4
+# completion slots). On an 8 GB card set this model's
+# n_gpu_layers = 0 (it runs on the CPU) and the chat model's ctx_per_slot = 4096.
+[[models]]
+id = "qwen3-embedding-0.6b"
+roles = ["embed"]
+embedding = true
+pooling = "last"
+path = "/models/qwen3-embedding-0.6b-q8_0.gguf"
+sha256 = ""
+n_gpu_layers = -1
+slots = 8
+ctx_per_slot = 512
+n_batch = 2048
+n_ubatch = 2048
+max_input_tokens = 512        # the context engine (M4) cuts code into chunks below this
+kv_type = "q8_0"

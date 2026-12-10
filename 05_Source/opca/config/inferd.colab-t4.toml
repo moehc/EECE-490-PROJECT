@@ -1,0 +1,51 @@
+# Google Colab test bench: one Tesla T4 (16 GB, 320 GB/s), 2 vCPUs. Not an on-prem deployment:
+# Colab runs in Google's cloud, so use it to measure performance, never with proprietary code.
+# Paths are relative to this file (the notebook runs from the repository root).
+
+log_level = "info"
+
+[server]
+host = "127.0.0.1"
+port = 8081
+threads = 64
+
+[security]
+seccomp = "best_effort"   # Colab's sandbox may not allow seccomp filters
+
+[engine]
+chat_max_stall_ms = 100
+cache_reuse_min_chunk = 64
+
+[fim]
+cold_prefill_budget_ms = 110
+
+[[models]]
+id = "qwen2.5-coder-1.5b"
+roles = ["fim", "completion"]
+path = "../models/qwen2.5-coder-1.5b-q4_k_m.gguf"
+slots = 8
+ctx_per_slot = 4096
+kv_type = "q8_0"
+threads = 2
+
+[[models]]
+id = "qwen2.5-coder-7b-instruct"
+roles = ["chat", "review"]
+path = "../models/qwen2.5-coder-7b-instruct-q4_k_m.gguf"
+slots = 4
+ctx_per_slot = 8192
+kv_type = "q8_0"
+threads = 2
+
+[[models]]
+id = "qwen3-embedding-0.6b"
+roles = ["embed"]
+embedding = true
+path = "../models/qwen3-embedding-0.6b-q8_0.gguf"
+slots = 8
+ctx_per_slot = 512
+n_batch = 2048
+n_ubatch = 2048
+max_input_tokens = 512
+kv_type = "q8_0"
+threads = 2

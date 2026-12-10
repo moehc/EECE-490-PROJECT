@@ -1,0 +1,15 @@
+// Continue in VS Code: settings that keep it on-prem. Merge into the user settings.json
+// (Command Palette → "Preferences: Open User Settings (JSON)"). Models, keys and certificates are in
+// ~/.continue/config.yaml (../continue/config.yaml).
+{
+    "continue.telemetryEnabled": false,           // Continue's anonymous usage events (PostHog)
+    // No other AI provider: VS Code's built-in GitHub Copilot would add its own suggestions and send
+    // the code to GitHub (seen in the 2026-11-28 test, docs/m6-ide.md).
+    "chat.disableAIFeatures": true,
+    "github.copilot.enable": { "*": false },
+    "github.copilot.nextEditSuggestions.enabled": false,
+    "telemetry.telemetryLevel": "off",            // VS Code's own telemetry
+    "extensions.autoUpdate": false,
+    "extensions.autoCheckUpdates": false,
+    "http.systemCertificates": true               // trust the OPCA CA once it is in the OS store
+}

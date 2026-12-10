@@ -1,0 +1,214 @@
+# OPCA on one host with Docker Compose: opca-inferd on the GPU, the gateway, the context engine, the
+# review service, Prometheus and Grafana.
+#
+#   deploy/setup.sh --san DNS:opca.internal --user alice      # once: PKI, keys, configs in deploy/state/
+#   docker compose -f deploy/compose.yaml up -d --build        # GPU host
+#   docker compose -f deploy/compose.yaml -f deploy/compose.cpu.yaml up -d --build   # no GPU
+#   sudo deploy/egress-firewall.sh                             # host firewall: nothing leaves (see docs/m8-deploy.md)
+#   deploy/verify.sh                                           # checks the running stack
+#
+# Egress, three independent layers:
+#   1. Every service except the gateway and Grafana is only on "opca-internal", an internal network:
+#      no route out of the host at all.
+#   2. The gateway and Grafana are also on "opca-edge" (to publish their ports). That bridge has no NAT
+#      (masquerade off), egress-firewall.sh drops every connection the containers start towards anything
+#      but the two OPCA subnets, and their DNS goes nowhere (dns: 127.0.0.1).
+#   3. Inside the containers, the OPCA services sandbox themselves: opca-inferd may create no network
+#      socket after start-up, the others TCP only (no UDP, so no DNS) and the gateway, with Landlock,
+#      TCP connections to its backends' ports only.
+# Every container: non-root (uid 10001 for OPCA), read-only root filesystem, all capabilities dropped,
+# no-new-privileges; weights, configuration, keys and repository mirrors mounted read-only.
+
+name: opca
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  dns: [127.0.0.1]           # names of other containers still resolve; nothing else does
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: {max-size: "50m", max-file: "5"}
+
+x-opca-healthcheck: &opca-healthcheck
+  interval: 10s
+  timeout: 5s
+  retries: 3
+  start_period: 120s
+
+services:
+  inferd:
+    <<: *hardening
+    image: opca/inferd:${OPCA_INFERD_TAG:-cuda}
+    build:
+      context: ..
+      dockerfile: deploy/docker/Dockerfile
+      target: inferd
+      args:
+        PRESET: ${OPCA_INFERD_PRESET:-cuda-portable}
+        BUILD_BASE: ${OPCA_CUDA_DEVEL:-nvidia/cuda:12.8.1-devel-ubuntu24.04}
+        RUNTIME_BASE: ${OPCA_CUDA_RUNTIME:-nvidia/cuda:12.8.1-runtime-ubuntu24.04}
+    command: ["--config", "/etc/opca/inferd.toml"]
+    user: "10001:10001"
+    volumes:
+      - ${OPCA_MODELS:-../models}:/models:ro
+      - ./state/config/inferd.toml:/etc/opca/inferd.toml:ro
+      - ./state/keys:/etc/opca/keys:ro   # a directory, so key-file updates (atomic renames) are seen
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    networks:
+      opca-internal: {ipv4_address: 172.30.0.10}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - {driver: nvidia, count: 1, capabilities: [gpu]}
+    healthcheck:
+      <<: *opca-healthcheck
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8081 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
+      start_period: 600s     # loading three models from disk
+
+  context:
+    <<: *hardening
+    image: opca/services:${OPCA_TAG:-latest}
+    build: &services-build
+      context: ..
+      dockerfile: deploy/docker/Dockerfile
+      target: services
+    command: ["/usr/local/bin/opca-contextd", "--config", "/etc/opca/context.toml"]
+    user: "10001:10001"
+    volumes:
+      - ./state/config/context.toml:/etc/opca/context.toml:ro
+      - ./state/keys:/etc/opca/keys:ro   # a directory, so key-file updates (atomic renames) are seen
+      - ./state/secrets/context-inferd.key:/run/secrets/context-inferd.key:ro
+      - ${OPCA_MODELS:-../models}:/models:ro
+      - ${OPCA_MIRRORS:-/srv/opca/mirrors}:/srv/opca/mirrors:ro
+      - opca-index:/var/lib/opca/index
+    tmpfs: ["/tmp:size=256m,mode=1777"]
+    networks:
+      opca-internal: {ipv4_address: 172.30.0.13}
+    depends_on:
+      inferd: {condition: service_healthy}
+    healthcheck:
+      <<: *opca-healthcheck
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8085 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
+
+  review:
+    <<: *hardening
+    image: opca/services:${OPCA_TAG:-latest}
+    build: *services-build
+    command: ["/usr/local/bin/opca-reviewd", "--config", "/etc/opca/review.toml"]
+    user: "10001:10001"
+    volumes:
+      - ./state/config/review.toml:/etc/opca/review.toml:ro
+      - ./state/keys:/etc/opca/keys:ro   # a directory, so key-file updates (atomic renames) are seen
+      - ./state/secrets/review-inferd.key:/run/secrets/review-inferd.key:ro
+    # Submitted code is written here, one private directory per review, never to disk.
+    tmpfs: ["/tmp:size=1g,mode=1777"]
+    networks:
+      opca-internal: {ipv4_address: 172.30.0.12}
+    healthcheck:
+      <<: *opca-healthcheck
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8090 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
+
+  gateway:
+    <<: *hardening
+    image: opca/services:${OPCA_TAG:-latest}
+    build: *services-build
+    command: ["/usr/local/bin/opca-gatewayd", "--config", "/etc/opca/gateway.toml"]
+    user: "10001:10001"
+    volumes:
+      - ./state/config/gateway.toml:/etc/opca/gateway.toml:ro
+      - ./state/keys:/etc/opca/keys:ro   # a directory, so key-file updates (atomic renames) are seen
+      - ./state/tls/gateway.pem:/etc/opca/tls/gateway.pem:ro
+      - ./state/tls/gateway-key.pem:/etc/opca/tls/gateway-key.pem:ro
+      - ./state/tls/ca.pem:/etc/opca/tls/ca.pem:ro
+      - ./state/secrets/inferd-gateway.key:/run/secrets/inferd-gateway.key:ro
+      - ./state/secrets/context-gateway.key:/run/secrets/context-gateway.key:ro
+      - ./state/secrets/review-gateway.key:/run/secrets/review-gateway.key:ro
+      - opca-audit:/var/log/opca
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    ports:
+      - "${OPCA_GATEWAY_BIND:-0.0.0.0}:${OPCA_GATEWAY_PORT:-8443}:8443"   # the developers' LAN only
+    networks:
+      opca-internal: {ipv4_address: 172.30.0.2}
+      opca-edge: {ipv4_address: 172.31.0.2}
+    depends_on:
+      inferd: {condition: service_healthy}
+      context: {condition: service_started}
+      review: {condition: service_started}
+    healthcheck:
+      <<: *opca-healthcheck
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9464 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
+
+  prometheus:
+    <<: *hardening
+    image: prom/prometheus:v3.5.0
+    user: "65534:65534"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --web.listen-address=:9090
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - opca-prometheus:/prometheus
+    networks:
+      opca-internal: {ipv4_address: 172.30.0.20}
+
+  grafana:
+    <<: *hardening
+    image: grafana/grafana-oss:12.1.1
+    user: "472:472"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana-admin
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_SECURITY_COOKIE_SECURE: "false"     # served on 127.0.0.1 (SSH tunnel); set true behind TLS
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      # Nothing phones home: no usage reporting, update checks, news feed or plugin catalogue.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_ANALYTICS_FEEDBACK_LINKS_ENABLED: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PLUGIN_CATALOG_URL: ""
+      GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED: "true"
+      GF_SNAPSHOTS_EXTERNAL_ENABLED: "false"
+      GF_PATHS_PROVISIONING: /etc/grafana/provisioning
+      GF_LOG_MODE: console
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana-dashboards:ro
+      - ./state/secrets/grafana-admin:/run/secrets/grafana-admin:ro
+      - opca-grafana:/var/lib/grafana
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    ports:
+      - "127.0.0.1:${OPCA_GRAFANA_PORT:-3000}:3000"   # administrators: ssh -L 3000:127.0.0.1:3000 <host>
+    networks:
+      opca-internal: {ipv4_address: 172.30.0.21}
+      opca-edge: {ipv4_address: 172.31.0.21}
+
+networks:
+  opca-internal:
+    name: opca-internal
+    internal: true
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: opca-int
+    ipam:
+      config: [{subnet: 172.30.0.0/24}]
+  opca-edge:
+    name: opca-edge
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: opca-edge
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+    ipam:
+      config: [{subnet: 172.31.0.0/24}]
+
+volumes:
+  opca-index:
+  opca-audit:
+  opca-prometheus:
+  opca-grafana:
